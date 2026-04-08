@@ -1,0 +1,199 @@
+import os
+import uuid
+import fitz  # PyMuPDF สำหรับใช้นับจำนวนหน้าของ PDF
+from qdrant_client import QdrantClient
+from qdrant_client.models import Distance, VectorParams, PointStruct
+from typhoon_ocr import ocr_document
+from langchain_ollama import OllamaEmbeddings
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+import time
+
+# ==========================================
+# ⚙️ 1. ตั้งค่า Configuration
+# ==========================================
+PDF_PATH = "Law_GPF_Revise.pdf"
+QDRANT_URL = "http://localhost:6333"
+COLLECTION_NAME = "hierarchical_pdf_cgd_pension_v1"
+OLLAMA_EMBED_MODEL = "bge-m3"
+
+os.environ["TYPHOON_OCR_API_KEY"] = "TYPHOON_API_KEY_REMOVED"
+
+# ==========================================
+# 📄 2. ฟังก์ชันดึงข้อความด้วย Typhoon OCR
+# ==========================================
+def extract_pages_from_pdf(pdf_path):
+    """ดึงข้อความแต่ละหน้าด้วย Typhoon OCR คืนค่าเป็น list ของ (page_num, text)"""
+    pages = []
+    doc = fitz.open(pdf_path)
+    num_pages = len(doc)
+    
+    print(f"กำลังทำ OCR ไฟล์ {pdf_path} (ทั้งหมด {num_pages} หน้า)...")
+    for page_num in range(1, num_pages + 1):
+        print(f"  -> กำลังประมวลผลหน้า {page_num}/{num_pages}")
+        
+        # ดึงข้อความด้วย Typhoon OCR
+        markdown_text = ocr_document(
+            pdf_or_image_path=pdf_path,
+            page_num=page_num
+        )
+        
+        pages.append((page_num, markdown_text))
+
+        time.sleep(3)
+        
+    return pages
+
+
+def setup_qdrant_collection(client: QdrantClient, collection_name: str):
+    # เช็คว่ามี Collection นี้หรือยัง ถ้ายังไม่มีให้สร้างใหม่
+    if not client.collection_exists(collection_name):
+        client.create_collection(
+            collection_name=collection_name,
+            vectors_config=VectorParams(
+                size=1024, # ขนาด Vector ของ bge-m3
+                distance=Distance.COSINE
+            )
+        )
+        print(f"สร้าง Collection '{collection_name}' เรียบร้อยแล้ว")
+    else:
+        print(f"พบ Collection '{collection_name}' พร้อมใช้งาน")
+
+
+def _build_page_offset_map(page_texts: list) -> tuple:
+    """
+    รวมข้อความทุกหน้าเป็น string เดียว พร้อมสร้าง offset map
+    คืนค่า (raw_text, page_ranges) โดย page_ranges = [(start, end, page_num), ...]
+    """
+    parts = []
+    page_ranges = []  # (start_offset, end_offset, page_num)
+    current_offset = 0
+
+    for i, (page_num, text) in enumerate(page_texts):
+        if i > 0:
+            # เพิ่ม separator "\n\n" ระหว่างหน้า
+            separator = "\n\n"
+            current_offset += len(separator)
+            parts.append(separator)
+
+        start = current_offset
+        parts.append(text)
+        current_offset += len(text)
+        end = current_offset
+        page_ranges.append((start, end, page_num))
+
+    raw_text = "".join(parts)
+    return raw_text, page_ranges
+
+
+def _find_pages_by_offset(chunk_text: str, raw_text: str, page_ranges: list, search_from: int = 0) -> tuple:
+    """
+    หาว่า chunk อยู่หน้าไหน โดยใช้ตำแหน่ง character offset
+    คืนค่า (matched_pages, chunk_end_position)
+    """
+    chunk_start = raw_text.find(chunk_text, search_from)
+
+    if chunk_start == -1:
+        # Fallback: ลองหาจากต้น string
+        chunk_start = raw_text.find(chunk_text)
+
+    if chunk_start == -1:
+        return ([-1], search_from)
+
+    chunk_end = chunk_start + len(chunk_text)
+
+    matched_pages = []
+    for (page_start, page_end, page_num) in page_ranges:
+        # chunk ซ้อนทับกับหน้านี้หรือไม่
+        if chunk_start < page_end and chunk_end > page_start:
+            matched_pages.append(page_num)
+
+    return (matched_pages if matched_pages else [-1], chunk_end)
+
+
+def process_and_save_to_qdrant(pdf_path: str):
+    print("1. กำลังอ่านข้อความผ่าน Typhoon OCR...")
+    page_texts = extract_pages_from_pdf(pdf_path)
+    if not page_texts:
+        print("ไม่พบข้อความจาก PDF")
+        return
+
+    # รวมข้อความทุกหน้าเป็น string เดียว พร้อมสร้าง offset map สำหรับหา page_number
+    raw_text, page_ranges = _build_page_offset_map(page_texts)
+
+    print("2. กำลังแบ่งโครงสร้าง (Section -> Chunk)...")
+    # Section (Parent): ตัดเป็นหัวข้อใหญ่ๆ เพื่อใช้เป็น Context ให้ AI อ่าน
+    section_splitter = RecursiveCharacterTextSplitter(chunk_size=2000, chunk_overlap=200)
+    # Chunk (Child): ตัดเป็นประโยคย่อยๆ เพื่อนำไปทำ Vector Search ให้แม่นยำ
+    chunk_splitter = RecursiveCharacterTextSplitter(chunk_size=400, chunk_overlap=50)
+
+    sections = section_splitter.split_text(raw_text)
+    
+    # เตรียม Qdrant Client และ Embedding Model
+    client = QdrantClient(url=QDRANT_URL)
+    setup_qdrant_collection(client, COLLECTION_NAME)
+    embeddings_model = OllamaEmbeddings(
+        model=OLLAMA_EMBED_MODEL, # Use the model you pulled locally
+        base_url="http://localhost:11434" # Optional: specify the Ollama server URL if different from default
+    )
+
+    points_to_upsert = []
+    
+    print("3. กำลังสร้าง Vector Embeddings และจัดเตรียม Payload...")
+    for s_idx, section_text in enumerate(sections):
+        section_title = f"Section_{s_idx + 1}"
+        
+        # หา page range ของ section นี้ก่อน
+        section_pages, _ = _find_pages_by_offset(section_text, raw_text, page_ranges)
+        
+        # หั่น Section เป็น Chunk ย่อย
+        chunks = chunk_splitter.split_text(section_text)
+        
+        # นำ Chunk ย่อยไปทำ Vector ทีละแบตช์
+        chunk_vectors = embeddings_model.embed_documents(chunks)
+        
+        # ใช้ search_from เพื่อหา chunk ตามลำดับใน raw_text (ป้องกันการ match ซ้ำ)
+        search_from = 0
+        
+        for c_idx, chunk_text in enumerate(chunks):
+            # Qdrant ต้องการ ID เป็น UUID หรือ Integer
+            point_id = str(uuid.uuid4())
+            
+            # หาว่า chunk นี้มาจากหน้าไหนของ PDF (ใช้ offset-based approach)
+            matched_pages, search_from = _find_pages_by_offset(
+                chunk_text, raw_text, page_ranges, search_from
+            )
+            
+            # หัวใจหลัก: สร้าง Payload (Metadata)
+            payload = {
+                "page_content": chunk_text,  # ใช้ชื่อนี้เลย LangChain จะได้ดึงเนื้อหาอัตโนมัติ
+                "metadata": {                # ห่อข้อมูลที่เหลือไว้ในนี้
+                    "source": PDF_PATH,
+                    "page_number": matched_pages[0] if len(matched_pages) == 1 else matched_pages,
+                    "section_title": section_title,
+                    "section_text": section_text,
+                    "block_idx": c_idx
+                }
+            }
+            
+            points_to_upsert.append(
+                PointStruct(
+                    id=point_id,
+                    vector=chunk_vectors[c_idx],
+                    payload=payload
+                )
+            )
+
+    print(f"แบ่งได้ทั้งหมด {len(sections)} Sections และ {len(points_to_upsert)} Chunks")
+
+    print("4. กำลังบันทึกลง Qdrant Vector Database...")
+    # อัปโหลดข้อมูลลง Qdrant (แบ่งเป็นแบตช์อัตโนมัติหากข้อมูลเยอะ)
+    client.upsert(
+        collection_name=COLLECTION_NAME,
+        points=points_to_upsert
+    )
+    
+    print("✅ นำเข้าข้อมูลเสร็จสมบูรณ์! ข้อมูลพร้อมให้ API ดึงไปใช้ใน n8n แล้ว")
+
+
+if __name__ == "__main__":
+    process_and_save_to_qdrant(PDF_PATH)
