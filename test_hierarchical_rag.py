@@ -6,7 +6,7 @@ from langchain_ollama import OllamaEmbeddings
 from langchain_qdrant import QdrantVectorStore
 
 QDRANT_URL = "http://localhost:6333" 
-QDRANT_COLLECTION_NAME = "hierarchical_pdf_cgd_pension_v1"
+QDRANT_COLLECTION_NAME = "hierarchical_pdf_cgd_pension_v3"
 OLLAMA_EMBED_MODEL = "bge-m3"
 
 app = FastAPI(title="Qdrant Hierarchical RAG API")

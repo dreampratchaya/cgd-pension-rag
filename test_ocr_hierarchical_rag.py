@@ -11,10 +11,11 @@ import time
 # ==========================================
 # ⚙️ 1. ตั้งค่า Configuration
 # ==========================================
-PDF_PATH = "Law_GPF_Revise.pdf"
+PDF_PATH = "pension_file/หลักเกณฑ์และวิธีปฏิบัติในการขอรับและจ่ายฯ.pdf"
 QDRANT_URL = "http://localhost:6333"
-COLLECTION_NAME = "hierarchical_pdf_cgd_pension_v1"
+COLLECTION_NAME = "hierarchical_pdf_cgd_pension_v3"
 OLLAMA_EMBED_MODEL = "bge-m3"
+PDF_TITLE = "หลักเกณฑ์และวิธีปฏิบัติในการขอรับและการจ่ายเบี้ยหวัด บำเหน็จบำนาญ และเงินอื่นในลักษณะเดียวกันผ่านระบบบำเหน็จบำนาญและสวัสดิการรักษาพยาบาล (ระบu Digital Pension)"
 
 os.environ["TYPHOON_OCR_API_KEY"] = "TYPHOON_API_KEY_REMOVED"
 
@@ -34,7 +35,7 @@ def extract_pages_from_pdf(pdf_path):
         # ดึงข้อความด้วย Typhoon OCR
         markdown_text = ocr_document(
             pdf_or_image_path=pdf_path,
-            page_num=page_num
+            page_num=page_num,
         )
         
         pages.append((page_num, markdown_text))
@@ -167,7 +168,7 @@ def process_and_save_to_qdrant(pdf_path: str):
             payload = {
                 "page_content": chunk_text,  # ใช้ชื่อนี้เลย LangChain จะได้ดึงเนื้อหาอัตโนมัติ
                 "metadata": {                # ห่อข้อมูลที่เหลือไว้ในนี้
-                    "source": PDF_PATH,
+                    "source": PDF_TITLE,
                     "page_number": matched_pages[0] if len(matched_pages) == 1 else matched_pages,
                     "section_title": section_title,
                     "section_text": section_text,
