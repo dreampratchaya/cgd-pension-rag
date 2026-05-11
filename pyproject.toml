@@ -22,4 +22,7 @@ dependencies = [
     "requests>=2.32.5",
     "typhoon-ocr>=0.4.1",
     "uvicorn>=0.42.0",
+    "fastembed==0.8.0",
+    "pythainlp>=5.0.0",
+    "attacut>=1.0.6",
 ]
