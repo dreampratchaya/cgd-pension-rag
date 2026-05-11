@@ -4,12 +4,10 @@ import json
 import hashlib
 import fitz  # PyMuPDF สำหรับใช้นับจำนวนหน้าของ PDF
 from qdrant_client import QdrantClient
-from qdrant_client.models import Distance, VectorParams, PointStruct, SparseVectorParams, SparseIndexParams, SparseVector
+from qdrant_client.models import Distance, VectorParams, PointStruct
 from typhoon_ocr import ocr_document
 from langchain_ollama import OllamaEmbeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-from fastembed import SparseTextEmbedding
-from pythainlp.tokenize import word_tokenize
 import time
 
 # ==========================================
@@ -17,9 +15,8 @@ import time
 # ==========================================
 PDF_PATH = "pension_file/หลักเกณฑ์และวิธีปฏิบัติในการขอรับและจ่ายฯ.pdf"
 QDRANT_URL = "http://localhost:6333"
-COLLECTION_NAME = "hierarchical_pdf_cgd_pension_v5"
+COLLECTION_NAME = "hierarchical_pdf_cgd_pension_v3"
 OLLAMA_EMBED_MODEL = "bge-m3"
-SPARSE_EMBED_MODEL = "Qdrant/bm25"  # Sparse model สำหรับ keyword search (รองรับหลายภาษารวมถึงภาษาไทย)
 PDF_TITLE = "หลักเกณฑ์และวิธีปฏิบัติในการขอรับและการจ่ายเบี้ยหวัด บำเหน็จบำนาญ และเงินอื่นในลักษณะเดียวกันผ่านระบบบำเหน็จบำนาญและสวัสดิการรักษาพยาบาล (ระบu Digital Pension)"
 OCR_CACHE_DIR = "ocr_cache"  # โฟลเดอร์สำหรับเก็บ cache ผลลัพธ์ OCR
 
@@ -96,20 +93,12 @@ def setup_qdrant_collection(client: QdrantClient, collection_name: str):
     if not client.collection_exists(collection_name):
         client.create_collection(
             collection_name=collection_name,
-            # ใช้ Named Vector เพื่อรองรับ Hybrid Search (Dense + Sparse)
-            vectors_config={
-                "dense": VectorParams(
-                    size=1024,  # ขนาด Vector ของ bge-m3
-                    distance=Distance.COSINE
-                )
-            },
-            sparse_vectors_config={
-                "sparse": SparseVectorParams(
-                    index=SparseIndexParams(on_disk=False)
-                )
-            }
+            vectors_config=VectorParams(
+                size=1024, # ขนาด Vector ของ bge-m3
+                distance=Distance.COSINE
+            )
         )
-        print(f"สร้าง Collection '{collection_name}' (Hybrid: Dense + Sparse) เรียบร้อยแล้ว")
+        print(f"สร้าง Collection '{collection_name}' เรียบร้อยแล้ว")
     else:
         print(f"พบ Collection '{collection_name}' พร้อมใช้งาน")
 
@@ -190,12 +179,10 @@ def process_and_save_to_qdrant(pdf_path: str):
         model=OLLAMA_EMBED_MODEL, # Use the model you pulled locally
         base_url="http://localhost:11434" # Optional: specify the Ollama server URL if different from default
     )
-    # เตรียม Sparse Embedding Model (BM25) สำหรับ Keyword Search
-    sparse_model = SparseTextEmbedding(SPARSE_EMBED_MODEL)
 
     points_to_upsert = []
     
-    print("3. กำลังสร้าง Dense + Sparse Embeddings และจัดเตรียม Payload...")
+    print("3. กำลังสร้าง Vector Embeddings และจัดเตรียม Payload...")
     for s_idx, section_text in enumerate(sections):
         section_title = f"Section_{s_idx + 1}"
         
@@ -205,13 +192,8 @@ def process_and_save_to_qdrant(pdf_path: str):
         # หั่น Section เป็น Chunk ย่อย
         chunks = chunk_splitter.split_text(section_text)
         
-        # นำ Chunk ย่อยไปทำ Dense Vector (Semantic) ทีละแบตช์
-        chunk_dense_vectors = embeddings_model.embed_documents(chunks)
-        # นำ Chunk ย่อยไปทำ Sparse Vector (Keyword/BM25) ทีละแบตช์
-        # ใช้ PyThaiNLP ตัดคำภาษาไทยก่อน เพราะ BM25 ตัด token ตาม whitespace
-        # แต่ภาษาไทยไม่มีเว้นวรรคระหว่างคำ → ตัดคำแล้วเอา space คั่นให้ BM25 จับ keyword ได้
-        tokenized_chunks = [" ".join(word_tokenize(chunk, engine="attacut")) for chunk in chunks]
-        chunk_sparse_vectors = list(sparse_model.embed(tokenized_chunks))
+        # นำ Chunk ย่อยไปทำ Vector ทีละแบตช์
+        chunk_vectors = embeddings_model.embed_documents(chunks)
         
         # ใช้ search_from เพื่อหา chunk ตามลำดับใน raw_text (ป้องกันการ match ซ้ำ)
         search_from = 0
@@ -237,19 +219,10 @@ def process_and_save_to_qdrant(pdf_path: str):
                 }
             }
             
-            # สร้าง Sparse Vector object จาก fastembed output
-            sparse_vec = chunk_sparse_vectors[c_idx]
-            
             points_to_upsert.append(
                 PointStruct(
                     id=point_id,
-                    vector={
-                        "dense": chunk_dense_vectors[c_idx],  # Semantic vector
-                        "sparse": SparseVector(
-                            indices=sparse_vec.indices.tolist(),
-                            values=sparse_vec.values.tolist()
-                        )  # Keyword vector
-                    },
+                    vector=chunk_vectors[c_idx],
                     payload=payload
                 )
             )
