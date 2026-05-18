@@ -11,3 +11,6 @@ wheels/
 
 # Virtual environments
 .venv
+
+# Environment variables (contains API keys - DO NOT COMMIT)
+.env

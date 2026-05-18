@@ -3,6 +3,9 @@ import uuid
 import json
 import hashlib
 import fitz  # PyMuPDF สำหรับใช้นับจำนวนหน้าของ PDF
+from dotenv import load_dotenv
+
+load_dotenv()  # โหลด TYPHOON_OCR_API_KEY จากไฟล์ .env
 from qdrant_client import QdrantClient
 from qdrant_client.models import Distance, VectorParams, PointStruct
 from typhoon_ocr import ocr_document
@@ -20,7 +23,7 @@ OLLAMA_EMBED_MODEL = "bge-m3"
 PDF_TITLE = "หลักเกณฑ์และวิธีปฏิบัติในการขอรับและการจ่ายเบี้ยหวัด บำเหน็จบำนาญ และเงินอื่นในลักษณะเดียวกันผ่านระบบบำเหน็จบำนาญและสวัสดิการรักษาพยาบาล (ระบu Digital Pension)"
 OCR_CACHE_DIR = "ocr_cache"  # โฟลเดอร์สำหรับเก็บ cache ผลลัพธ์ OCR
 
-os.environ["TYPHOON_OCR_API_KEY"] = "TYPHOON_API_KEY_REMOVED"
+# TYPHOON_OCR_API_KEY โหลดจาก .env อัตโนมัติผ่าน load_dotenv() ด้านบน
 
 # ==========================================
 # 📄 2. ฟังก์ชันดึงข้อความด้วย Typhoon OCR
